@@ -1,0 +1,1467 @@
+{
+  "name": "AP Invoice Exception Desk",
+  "nodes": [
+    {
+      "parameters": {
+        "pollTimes": {
+          "item": [
+            {
+              "mode": "everyMinute"
+            }
+          ]
+        },
+        "filters": {
+          "q": "subject:[AP-TEST] ",
+          "readStatus": "unread"
+        }
+      },
+      "type": "n8n-nodes-base.gmailTrigger",
+      "typeVersion": 1.4,
+      "position": [
+        0,
+        384
+      ],
+      "id": "a833d203-b0e4-4095-9da6-ece1917fbc98",
+      "name": "Gmail Trigger"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "df3abf5b-5d46-4d4b-94d7-fe43b0d39bd9",
+              "name": "email_id",
+              "value": "={{ $json.id }}",
+              "type": "string"
+            },
+            {
+              "id": "f52816ce-e5e8-40be-a2cc-e43bb41f0afb",
+              "name": "subject",
+              "value": "={{ $json.subject.substring(\" \",) }}",
+              "type": "string"
+            },
+            {
+              "id": "a646d4b8-7c08-4a17-91cf-689810301cbd",
+              "name": "",
+              "value": "",
+              "type": "string"
+            },
+            {
+              "id": "e5780d77-8e4b-493f-92f1-116ff06075fb",
+              "name": "from",
+              "value": "={{ $json.from.text }}",
+              "type": "string"
+            },
+            {
+              "id": "a1c376df-5a73-45f5-9954-51f962eaec4c",
+              "name": "attachment_name",
+              "value": "={{ $binary.attachment_0.fileName }}",
+              "type": "string"
+            },
+            {
+              "id": "49037d99-db43-476b-9773-1dbf624df8bd",
+              "name": "attachment_mime",
+              "value": "={{ $binary.attachment_0.mimeType }}",
+              "type": "string"
+            },
+            {
+              "id": "a24b332d-435a-4509-82b1-b3328dd4fa96",
+              "name": "source",
+              "value": "gmail",
+              "type": "string"
+            },
+            {
+              "id": "306683a7-3ae0-4484-b8e5-2d343a78bfe1",
+              "name": "received_at",
+              "value": "={{ $now.toISO() }}",
+              "type": "string"
+            },
+            {
+              "id": "dbb9ce6e-4f17-43d0-bd24-fd0ef194ffd2",
+              "name": "attachment_0",
+              "value": "={{ $binary.attachment_0 }}",
+              "type": "binary"
+            },
+            {
+              "id": "47967a0b-7c00-40c8-bd23-e9f38e63f7ab",
+              "name": "",
+              "value": "",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.5,
+      "position": [
+        448,
+        288
+      ],
+      "id": "6dc5edb8-9511-4af4-95f5-9ba5e3c38b02",
+      "name": "Normalize Intake Payload"
+    },
+    {
+      "parameters": {
+        "operation": "pdf",
+        "binaryPropertyName": "attachment_0",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.extractFromFile",
+      "typeVersion": 1.1,
+      "position": [
+        672,
+        288
+      ],
+      "id": "e23c0136-420c-4160-b4c3-eb3e319575c9",
+      "name": "Extract from File"
+    },
+    {
+      "parameters": {
+        "modelId": {
+          "__rl": true,
+          "value": "gpt-5-nano",
+          "mode": "list",
+          "cachedResultName": "GPT-5-NANO"
+        },
+        "responses": {
+          "values": [
+            {
+              "role": "system",
+              "content": "You extract accounts-payable invoice fields from text.\nReturn ONLY valid JSON. No markdown. No commentary.\n\nSchema:\n{\n  \"vendor_name\": \"string\",\n  \"invoice_number\": \"string\",\n  \"invoice_date\": \"YYYY-MM-DD or null\",\n  \"due_date\": \"YYYY-MM-DD or null\",\n  \"currency\": \"USD\",\n  \"total_amount\": 0,\n  \"po_number\": \"string or null\",\n  \"extraction_confidence\": \"high | medium | low\",\n  \"missing_fields\": []\n}\n\nRules:\n- total_amount must be a number, not a string.\n- If a field is unknown, use null and add its name to missing_fields.\n- If vendor_name, invoice_number, total_amount, or currency is missing, extraction_confidence must be \"low\".\n- Prefer values explicitly present in the text. Do not invent PO numbers."
+            },
+            {
+              "content": "=Invoice text:\n{{ $json.text }}"
+            }
+          ]
+        },
+        "builtInTools": {},
+        "options": {
+          "textFormat": {
+            "textOptions": {
+              "type": "json_object",
+              "verbosity": "low"
+            }
+          }
+        }
+      },
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 2.3,
+      "position": [
+        896,
+        288
+      ],
+      "id": "7b1eafe8-da8e-4d69-ad87-9271a8784ffb",
+      "name": "Extract Invoice JSON"
+    },
+    {
+      "parameters": {
+        "jsCode": "// keep intake identifiers from earlier in the run if available\nconst intake = $('Normalize Intake Payload').first().json;\nconst item = $input.first().json;\n\n// Pull the model text (stringified JSON)\nconst data = item?.output?.[0]?.content?.[0]?.text \n\nif (!data || typeof data !== 'object') {\n  throw new Error('OpenAI invoice object not found. Top-level keys: ' + Object.keys(item).join(', '));\n}\n\n// Guard: total_amount must be number\nif (typeof data.total_amount === 'string') {\n  data.total_amount = Number(String(data.total_amount).replace(/,/g, ''));\n}\n\nreturn [{\n  json: {\n    email_id: intake.email_id ?? intake.id,\n    subject: intake.subject ?? intake.Subject,\n    from: intake.from ?? intake.From,\n    attachment_name: intake.attachment_name ?? intake.attachment_name,\n    attachment_mime: intake.attachment_mime ?? intake.attachment_mime,\n    source: intake.source ?? 'gmai',\n    received_at: intake.received_at ?? new Date().toISOString(),\n    vendor_name: data.vendor_name ?? null,\n    invoice_number: data.invoice_number ?? null,\n    invoice_date: data.invoice_date ?? null,\n    due_date: data.due_date ?? null,\n    currency: data.currency ?? null,\n    total_amount: data.total_amount ?? null,\n    po_number: data.po_number ?? null,\n    extraction_confidence: data.extraction_confidence ?? 'low',\n    missing_fields: data.missing_fields ?? [],\n  },\n},];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1248,
+        288
+      ],
+      "id": "87b1492d-7593-476b-b715-2ccca1e1e46d",
+      "name": "Parse Extraction"
+    },
+    {
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_SHEET_ID",
+          "mode": "list",
+          "cachedResultName": "",
+          "cachedResultUrl": ""
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": 447345733,
+          "mode": "list",
+          "cachedResultName": "Vendors",
+          "cachedResultUrl": ""
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        1472,
+        0
+      ],
+      "id": "57e596ef-e78a-4dff-b3dc-b687b5aaaa07",
+      "name": "Get Vendors"
+    },
+    {
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_SHEET_ID",
+          "mode": "list",
+          "cachedResultName": "",
+          "cachedResultUrl": ""
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": 1055864889,
+          "mode": "list",
+          "cachedResultName": "PurchaseOrders",
+          "cachedResultUrl": ""
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        1472,
+        192
+      ],
+      "id": "eab031ec-7a45-467e-ae85-75ef52ec7ecb",
+      "name": "Get Purchase Orders"
+    },
+    {
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_SHEET_ID",
+          "mode": "list",
+          "cachedResultName": "",
+          "cachedResultUrl": ""
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": 38918971,
+          "mode": "list",
+          "cachedResultName": "Invoices",
+          "cachedResultUrl": ""
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        1472,
+        384
+      ],
+      "id": "53be1161-b445-48bc-9556-927f6abadb97",
+      "name": "Get Invoices"
+    },
+    {
+      "parameters": {
+        "jsCode": "const invoices = $('Get Invoices').all().map(i => i.json);\nconst invoice = $('Parse Extraction').first().json;\nconst vendors = $('Get Vendors').all().map(i => i.json);\nconst pos = $('Get Purchase Orders').all().map(i => i.json);\n\nfunction normName(s) {\n  return String(s || '')\n    .toLowerCase()\n    .trim()\n    .replace(/[^\\w\\s]/g, '')\n    .replace(/\\s+/g, ' ');\n}\n\nfunction normInvoice(s) {\n  return String(s || '').trim().toUpperCase().replace(/\\s+/g, '');\n}\n\nconst  codes = [];\n\n// R0 critical fields\nconst required = ['vendor_name', 'invoice_number', 'total_amount', 'currency'];\nconst missing = required.filter((k) => invoice[k] === null || invoice[k] === undefined || invoice[k] === '');\nif (missing.length) {\n  codes.push('MISSING_REQUIRED_FIELDS');\n}\n\n// R1 confidence\nif (invoice.extraction_confidence === 'low') {\n  codes.push('LOW_EXTRACTION_CONFIDENCE');\n}\n\n// R3 vendor resolve\nconst vendorNorm = normName(invoice.vendor_name);\nconst vendor = vendors.find(v => normName(v.vendor_name_normalized || v.vendor_name) === vendorNorm);\n\nlet vendorId = null;\nif (!vendor) {\n  codes.push('VENDOR_NOT_FOUND');\n} else {\n  vendorId = vendor.vendor_id;\n  if (String(vendor.status).toLowerCase() === 'inactive') {\n    codes.push('VENDOR_INACTIVE');\n  }\n}\n\n// Build key after vendor resolve, then R2 duplicate\nconst invoiceNo = normInvoice(invoice.invoice_number);\nconst vendorKey = vendorId || vendorNorm || 'unknown';\nconst idempotencyKey = `${vendorKey}::${invoiceNo}`;\n\nconst already = invoices.some(r => String(r.idempotency_key || '') === idempotencyKey);\nif (already) {\n  codes.push('DUPLICATE_INVOICE');\n}\n\n// R4 PO\nconst poNumber = invoice.po_number ? String(invoice.po_number).trim() : '';\nlet po = null;\nif (!poNumber) {\n  codes.push('PO_NOT_FOUND');\n} else {\n  po = pos.find(p => String(p.po_number).trim() === poNumber);\n  if (!po) {\n    codes.push('PO_NOT_FOUND');\n  } else {\n    if (vendorId && String(po.vendor_id) !== String(vendorId)) {\n      codes.push('PO_VENDOR_MISMATCH');\n    }\n    if (String(po.status).toLowerCase() === 'closed') {\n      codes.push('PO_CLOSED');\n    }\n  }\n}\n\n// R5 amount\nif (po && String(po.status).toLocaleLowerCase() === 'open' && vendorId && String(po.vendor_id) === String(vendorId)) {\n  const currencyOk = String(invoice.currency).toUpperCase() === String(po.currency).toUpperCase();\n  const remaining = Number(po.amount_remaining);\n  const total = Number(invoice.total_amount);\n  if (!currencyOk || Math.abs(total - remaining) > 1) {\n    codes.push('AMOUNT_MISMATCH');\n  }\n}\n\n// R6 decision\nconst uniqueCodes = [...new Set(codes)];\nlet validation_status = 'ready_for_payment';\nlet slack_approval_status = 'n/a';\n\nif (uniqueCodes.includes('DUPLICATE_INVOICE')) {\n  validation_status = 'rejected_duplicate';\n  slack_approval_status = 'n/a';\n} else if (uniqueCodes.includes('MISSING_REQUIRED_FIELDS')) {\n  validation_status = 'needs_manual_review';\n  slack_approval_status = 'n/a';\n} else if (uniqueCodes.length > 0 || invoice.extraction_confidence === 'low') {\n  validation_status = 'needs_approval';\n  slack_approval_status = 'pending';\n} else {\n  validation_status = 'ready_for_payment';\n  slack_approval_status = 'n/a';\n}\n\nreturn [\n  {\n    json: {\n      ...invoice,\n      vendor_id: vendorId,\n      idempotency_key: idempotencyKey,\n      exception_reasons: uniqueCodes,\n      validation_status,\n      slack_approval_status,\n      audit_event_id: `${invoice.email_id}-${validation_status}-${Date.now()}`,\n      audit_timestamp: new Date().toISOString(),\n      exception_reasons_text: uniqueCodes.length ? uniqueCodes.join(', ') : 'no exceptions',\n      event_type:\n        validation_status === 'ready_for_payment' \n        ? 'auto_approved' \n        : validation_status === 'rejected_duplicate' \n        ? 'duplicate_blocked' \n        : validation_status === 'needs_manual_review' \n        ? 'needs_manual_review' : 'validated',\n    },\n  },\n];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1472,
+        576
+      ],
+      "id": "19ab8491-6624-45f6-9ad0-523ca7f33d6d",
+      "name": "Validate Invoices"
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_SHEET_ID",
+          "mode": "list",
+          "cachedResultName": "",
+          "cachedResultUrl": ""
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": 38918971,
+          "mode": "list",
+          "cachedResultName": "Invoices",
+          "cachedResultUrl": ""
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "invoice_record_id": "={{ $json.email_id }}-{{ $json.invoice_number }}",
+            "vendor_name_raw": "={{ $json.vendor_name }}",
+            "invoice_number": "={{ $json.invoice_number }}",
+            "invoice_date": "={{ $json.invoice_date }}",
+            "vendor_id": "={{ $json.vendor_id }}",
+            "due_date": "={{ $json.due_date }}",
+            "currency": "={{ $json.currency }}",
+            "total_amount": "={{ $json.total_amount }}",
+            "po_number": "={{ $json.po_number }}",
+            "source_email_id": "={{ $json.email_id }}",
+            "source_attachment_name": "={{ $json.attachment_name }}",
+            "extraction_confidence": "={{ $json.extraction_confidence }}",
+            "validation_status": "={{ $json.validation_status }}",
+            "exception_reasons": "={{ $json.exception_reasons_text }}",
+            "slack_approval_status": "={{ $json.slack_approval_status }}",
+            "approved_by": "={{ $json.approved_by }}",
+            "idempotency_key": "={{ $json.idempotency_key }}",
+            "processed_at": "={{ $now.toISO() }}",
+            "approved_at": "={{ $json.validation_status === 'ready_for_payment' ? $now.toISO() : '' }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "invoice_record_id",
+              "displayName": "invoice_record_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "vendor_id",
+              "displayName": "vendor_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "vendor_name_raw",
+              "displayName": "vendor_name_raw",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "invoice_number",
+              "displayName": "invoice_number",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "invoice_date",
+              "displayName": "invoice_date",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "due_date",
+              "displayName": "due_date",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "currency",
+              "displayName": "currency",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "total_amount",
+              "displayName": "total_amount",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "po_number",
+              "displayName": "po_number",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "source_email_id",
+              "displayName": "source_email_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "source_attachment_name",
+              "displayName": "source_attachment_name",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "extraction_confidence",
+              "displayName": "extraction_confidence",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "validation_status",
+              "displayName": "validation_status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "exception_reasons",
+              "displayName": "exception_reasons",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "slack_approval_status",
+              "displayName": "slack_approval_status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "approved_by",
+              "displayName": "approved_by",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "approved_at",
+              "displayName": "approved_at",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "processed_at",
+              "displayName": "processed_at",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "idempotency_key",
+              "displayName": "idempotency_key",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        3040,
+        416
+      ],
+      "id": "34b2424b-f301-45ed-90eb-83f436b796fe",
+      "name": "Write Invoice Row"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "1cbcca54-072d-40a0-b1c8-493da1784592",
+              "name": "slack_text",
+              "value": "={{ `AP Exception Desk — approval needed \n\nVendor: ${$json.vendor_name} \nVendor ID: ${$json.vendor_id || 'n/a'} \nInvoice: ${$json.invoice_number} \nPO: ${$json.po_number || 'n/a'} \nAmount: ${$json.currency} ${$json.total_amount} \nReasons: ${$json.exception_reasons_text}\nKey: ${$json.idempotency_key}` }}",
+              "type": "string"
+            }
+          ]
+        },
+        "includeOtherFields": true,
+        "include": "selected",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.5,
+      "position": [
+        1920,
+        336
+      ],
+      "id": "8f0b9516-5aff-4d8a-9cf9-ed11b1eb31ae",
+      "name": "Prepare Slack Approval"
+    },
+    {
+      "parameters": {
+        "operation": "sendAndWait",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "C0BP590HJAK",
+          "mode": "list",
+          "cachedResultName": "all-ap-invoice-desk"
+        },
+        "message": "={{ $json.slack_text }}",
+        "approvalOptions": {
+          "values": {
+            "approvalType": "double",
+            "disapproveLabel": "Reject"
+          }
+        },
+        "captureResponder": true,
+        "options": {
+          "limitWaitTime": {
+            "values": {}
+          }
+        }
+      },
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.6,
+      "position": [
+        2144,
+        336
+      ],
+      "id": "6d88bd17-c315-438a-9237-9e07bbefef23",
+      "name": "Send message and wait for response",
+      "webhookId": "c32adcae-24a3-4647-8fc1-a4c1f51c4fb9"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "76840919-7339-4a4c-81bf-7e61fcee0869",
+              "name": "validation_status",
+              "value": "ready_for_payment",
+              "type": "string"
+            },
+            {
+              "id": "5fd6c3e7-cdf3-42c8-be8b-ea078b5da584",
+              "name": "slack_approval_status",
+              "value": "approved",
+              "type": "string"
+            },
+            {
+              "id": "f51be78f-d994-4c01-ae21-b2937b3798a2",
+              "name": "event_type",
+              "value": "human_approved",
+              "type": "string"
+            },
+            {
+              "id": "3330463d-a879-4697-a4fa-3a5fd8c11897",
+              "name": "exception_reasons_text",
+              "value": "={{ $('Validate Invoices').item.json.exception_reasons_text }}",
+              "type": "string"
+            },
+            {
+              "id": "ba99ef94-c958-44c3-8dce-613f32876a2d",
+              "name": "invoice_number",
+              "value": "={{ $('Validate Invoices').item.json.invoice_number }}",
+              "type": "string"
+            },
+            {
+              "id": "fafb7a4a-73b1-44b8-a374-d9de6c754ed0",
+              "name": "vendor_id",
+              "value": "={{ $('Validate Invoices').item.json.vendor_id }}",
+              "type": "string"
+            },
+            {
+              "id": "449bcb98-102f-462c-85f6-5e472c4cfbb1",
+              "name": "vendor_name",
+              "value": "={{ $('Validate Invoices').item.json.vendor_name }}",
+              "type": "string"
+            },
+            {
+              "id": "cb501f88-9c25-46e0-9130-077dd231bb35",
+              "name": "total_amount",
+              "value": "={{ $('Validate Invoices').item.json.total_amount }}",
+              "type": "string"
+            },
+            {
+              "id": "1a42f022-7c55-4bae-b359-3f227f596052",
+              "name": "po_number",
+              "value": "={{ $('Validate Invoices').item.json.po_number }}",
+              "type": "string"
+            },
+            {
+              "id": "331a8f02-6ca4-4233-b8bb-f1432e02ff02",
+              "name": "invoice_date",
+              "value": "={{ $('Validate Invoices').item.json.invoice_date }}",
+              "type": "string"
+            },
+            {
+              "id": "a387684c-594f-4bac-9ff3-ef0fec3615d5",
+              "name": "=due_date",
+              "value": "={{ $('Validate Invoices').item.json.due_date }}",
+              "type": "string"
+            },
+            {
+              "id": "593ee8f2-36ad-46de-ba63-9e995d0cac3e",
+              "name": "currency",
+              "value": "={{ $('Validate Invoices').item.json.currency}}",
+              "type": "string"
+            },
+            {
+              "id": "375cecdb-a50d-44c0-b754-945659539b33",
+              "name": "idempotency_key",
+              "value": "={{ $('Validate Invoices').item.json.idempotency_key }}",
+              "type": "string"
+            },
+            {
+              "id": "79e6fbdf-91ef-46aa-82cf-d383b765c943",
+              "name": "email_id",
+              "value": "={{ $('Validate Invoices').item.json.email_id }}",
+              "type": "string"
+            },
+            {
+              "id": "62eaed61-314a-46a8-b1b2-7cd83cda1b46",
+              "name": "attachment_name",
+              "value": "={{ $('Validate Invoices').item.json.attachment_name }}",
+              "type": "string"
+            },
+            {
+              "id": "84b8a981-4504-4b21-9c76-4a13bbb80353",
+              "name": "extraction_confidence",
+              "value": "={{ $('Validate Invoices').item.json.extraction_confidence }}",
+              "type": "string"
+            },
+            {
+              "id": "af2b102b-a145-40f7-8be4-fbace8b0036d",
+              "name": "approved_by",
+              "value": "slack",
+              "type": "string"
+            },
+            {
+              "id": "11897107-aa8d-4e6d-be94-79423822d4e6",
+              "name": "audit_event_id",
+              "value": "={{ $('Validate Invoices').item.json.email_id }}-human_approved-{{ $now.toMillis() }}",
+              "type": "string"
+            },
+            {
+              "id": "540b52d9-7879-423a-8ded-8532aa57ef7c",
+              "name": "audit_timestamp",
+              "value": "={{ $now.toISO() }}",
+              "type": "string"
+            }
+          ]
+        },
+        "includeOtherFields": true,
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.5,
+      "position": [
+        2592,
+        240
+      ],
+      "id": "54dbae09-1d35-44aa-b61a-d0f4d9f7a14f",
+      "name": "Set Decision Approved"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "abce720f-9151-4d7b-b73d-1b88653fda3f",
+              "leftValue": "={{ $json.data.approved }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        2368,
+        336
+      ],
+      "id": "d499dfc5-91f3-4c48-8418-9ad788b2783a",
+      "name": "Human Approved?"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "08355bc4-a8ed-45ba-b314-6d389529e8e9",
+              "name": "validation_status",
+              "value": "rejected",
+              "type": "string"
+            },
+            {
+              "id": "8e7bd642-485d-48ba-9a4e-48b3dee491b8",
+              "name": "slack_approval_status",
+              "value": "rejected",
+              "type": "string"
+            },
+            {
+              "id": "d990c7d2-46ef-4da3-9867-de82f76e3abf",
+              "name": "event_type",
+              "value": "human_rejected",
+              "type": "string"
+            },
+            {
+              "id": "2878191c-3012-4127-bf49-1c950016c9b1",
+              "name": "exception_reasons_text",
+              "value": "={{ $('Validate Invoices').item.json.exception_reasons_text }}",
+              "type": "string"
+            },
+            {
+              "id": "33204365-20ec-430d-9a65-ac4132588d67",
+              "name": "invoice_number",
+              "value": "={{ $('Validate Invoices').item.json.invoice_number }}",
+              "type": "string"
+            },
+            {
+              "id": "8bb5496c-2d38-48be-9a15-4e6d891ab1ed",
+              "name": "vendor_id",
+              "value": "={{ $('Validate Invoices').item.json.vendor_id }}",
+              "type": "string"
+            },
+            {
+              "id": "a2fc9abf-b06f-4c22-aa49-6f20c7fb0269",
+              "name": "vendor_name",
+              "value": "={{ $('Validate Invoices').item.json.vendor_name }}",
+              "type": "string"
+            },
+            {
+              "id": "622546ef-6f4e-4088-a79d-441ce3efc8b4",
+              "name": "total_amount",
+              "value": "={{ $('Validate Invoices').item.json.total_amount }}",
+              "type": "string"
+            },
+            {
+              "id": "ad3914fc-658d-4cae-bcc9-bf63a039ce21",
+              "name": "po_number",
+              "value": "={{ $('Validate Invoices').item.json.po_number }}",
+              "type": "string"
+            },
+            {
+              "id": "9d22a02a-e612-4265-9ec1-c26d2da0a7ce",
+              "name": "invoice_date",
+              "value": "={{ $('Validate Invoices').item.json.invoice_date }}",
+              "type": "string"
+            },
+            {
+              "id": "8b7e08ac-f0e4-4475-b072-7f98e42c7c4d",
+              "name": "due_date",
+              "value": "={{ $('Validate Invoices').item.json.due_date }}",
+              "type": "string"
+            },
+            {
+              "id": "c22c82e5-cb95-4bad-9710-ed3051197c4d",
+              "name": "currency",
+              "value": "={{ $('Validate Invoices').item.json.currency }}",
+              "type": "string"
+            },
+            {
+              "id": "b0e2c0ec-db56-47fb-8946-6c44cb838636",
+              "name": "idempotency_key",
+              "value": "={{ $('Validate Invoices').item.json.idempotency_key }}",
+              "type": "string"
+            },
+            {
+              "id": "253b1299-4aa1-4d95-8cf3-8afef887e50a",
+              "name": "email_id",
+              "value": "={{ $('Validate Invoices').item.json.email_id }}",
+              "type": "string"
+            },
+            {
+              "id": "d531a6d2-abcc-46a0-ba8f-c2684881e835",
+              "name": "attachment_name",
+              "value": "={{ $('Validate Invoices').item.json.attachment_name }}",
+              "type": "string"
+            },
+            {
+              "id": "e75b8b96-46cb-4269-a1ab-ef098835906e",
+              "name": "extraction_confidence",
+              "value": "={{ $('Validate Invoices').item.json.extraction_confidence }}",
+              "type": "string"
+            },
+            {
+              "id": "928b2682-971e-4dd8-9b9d-c82ae54bc51a",
+              "name": "approved_by",
+              "value": "slack",
+              "type": "string"
+            },
+            {
+              "id": "e9af41bf-134b-4527-9fc7-a41d6d10bbc9",
+              "name": "audit_event_id",
+              "value": "={{ $('Validate Invoices').item.json.email_id }}-human_rejected-{{ $now.toMillis() }}",
+              "type": "string"
+            },
+            {
+              "id": "6e85cbc9-02a6-4fa4-b550-ddbd5b369ab5",
+              "name": "audit_timestamp",
+              "value": "={{ $now.toISO() }}",
+              "type": "string"
+            }
+          ]
+        },
+        "includeOtherFields": true,
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.5,
+      "position": [
+        2592,
+        432
+      ],
+      "id": "bb13b049-1681-485b-b98c-70ab66f3a99f",
+      "name": "Set Decision Rejected"
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_SHEET_ID",
+          "mode": "list",
+          "cachedResultName": "",
+          "cachedResultUrl": ""
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": 2112757597,
+          "mode": "list",
+          "cachedResultName": "AuditLog",
+          "cachedResultUrl": ""
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "event_id": "={{ $('Normalize for Persist').item.json.audit_event_id }}",
+            "timestamp": "={{ $('Normalize for Persist').item.json.audit_timestamp }}",
+            "invoice_number": "={{ $('Normalize for Persist').item.json.invoice_number }}",
+            "vendor_id": "={{ $('Normalize for Persist').item.json.vendor_id }}",
+            "event_type": "={{ $('Normalize for Persist').item.json.event_type }}",
+            "detail": "={{ $('Normalize for Persist').item.json.exception_reasons_text }}",
+            "actor": "={{ $('Normalize for Persist').item.json.approved_by }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "event_id",
+              "displayName": "event_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "timestamp",
+              "displayName": "timestamp",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "invoice_number",
+              "displayName": "invoice_number",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "vendor_id",
+              "displayName": "vendor_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "event_type",
+              "displayName": "event_type",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "detail",
+              "displayName": "detail",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "actor",
+              "displayName": "actor",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        3264,
+        416
+      ],
+      "id": "5620e286-d654-44e9-bd78-4ab9965cdbb8",
+      "name": "Write Audit Log"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "60ffc8d5-bfea-4c1d-af84-a4f59010f9f0",
+              "name": "email_id",
+              "value": "={{ $json.email_id }}",
+              "type": "string"
+            },
+            {
+              "id": "85085282-fd64-4a8b-be37-2cbec5c98799",
+              "name": "vendor_id",
+              "value": "={{ $json.vendor_id }}",
+              "type": "string"
+            },
+            {
+              "id": "b88cfc28-63f0-42a3-9959-f44bfa02d08c",
+              "name": "vendor_name",
+              "value": "={{ $json.vendor_name }}",
+              "type": "string"
+            },
+            {
+              "id": "374376bb-34ee-44ca-8009-34633ccae747",
+              "name": "invoice_number",
+              "value": "={{ $json.invoice_number }}",
+              "type": "string"
+            },
+            {
+              "id": "7ac6f584-ad5a-468c-9b1f-0c20c0bfcddb",
+              "name": "invoice_date",
+              "value": "={{ $json.invoice_date || $('Validate Invoices').item.json.invoice_date }}",
+              "type": "string"
+            },
+            {
+              "id": "1955e6ed-b4d8-458b-96e3-81161c6b5f30",
+              "name": "due_date",
+              "value": "={{ $json.due_date || $('Validate Invoices').item.json.due_date }}",
+              "type": "string"
+            },
+            {
+              "id": "9a3243d7-3f9d-4da4-99fd-41e8ee3b4dc5",
+              "name": "currency",
+              "value": "={{ $json.currency }}",
+              "type": "string"
+            },
+            {
+              "id": "f598d957-8afb-4f12-b994-b56e887b6335",
+              "name": "total_amount",
+              "value": "={{ $json.total_amount }}",
+              "type": "number"
+            },
+            {
+              "id": "dd18c283-af36-4bf9-9abb-2c54f87681a4",
+              "name": "po_number",
+              "value": "={{ $json.po_number }}",
+              "type": "string"
+            },
+            {
+              "id": "d0e122c2-3e61-40cb-bc14-af2b930f63c9",
+              "name": "attachment_name",
+              "value": "={{ $json.attachment_name }}",
+              "type": "string"
+            },
+            {
+              "id": "8e7bf5a3-ed69-4d53-a942-d2320b27be9c",
+              "name": "extraction_confidence",
+              "value": "={{ $json.extraction_confidence }}",
+              "type": "string"
+            },
+            {
+              "id": "3ffb0154-c420-4d3c-9a91-f882c3cbcfa0",
+              "name": "validation_status",
+              "value": "={{ $json.validation_status }}",
+              "type": "string"
+            },
+            {
+              "id": "861dc6cb-1863-416e-b63b-3fa44d107bc0",
+              "name": "exception_reasons_text",
+              "value": "={{ $json.exception_reasons_text || ($json.exception_reasons || []).join(', ') || 'no exceptions' }}",
+              "type": "string"
+            },
+            {
+              "id": "c470fdf6-46f3-47e6-8f00-522cc1498506",
+              "name": "slack_approval_status",
+              "value": "={{ $json.slack_approval_status || 'n/a' }}",
+              "type": "string"
+            },
+            {
+              "id": "8a8e9994-3895-45ba-84a9-7c61461f9f30",
+              "name": "idempotency_key",
+              "value": "={{ $json.idempotency_key }}",
+              "type": "string"
+            },
+            {
+              "id": "ee23a245-a389-4342-94dc-49cb6dfc9ee5",
+              "name": "approved_by",
+              "value": "={{ $json.event_type === 'human_approved' || $json.event_type === 'human_rejected' ? 'slack' : 'system' }}",
+              "type": "string"
+            },
+            {
+              "id": "3809e56e-6e18-434c-9d17-1474f9137589",
+              "name": "approved_at",
+              "value": "={{ $json.validation_status === 'ready_for_payment' ? $now.toISO() : ($json.approved_at || '') }}",
+              "type": "string"
+            },
+            {
+              "id": "57e344d3-4fc8-4dfd-a58a-982c18bc6676",
+              "name": "processed_at",
+              "value": "={{ $now.toISO() }}",
+              "type": "string"
+            },
+            {
+              "id": "6b9c6f76-ef47-4f99-ad3a-5135df209bb3",
+              "name": "invoice_record_id",
+              "value": "={{ $json.email_id }}-{{ $json.invoice_number }}",
+              "type": "string"
+            },
+            {
+              "id": "174bc3a6-9d06-4b3d-9380-0d0a36b0607a",
+              "name": "event_type",
+              "value": "={{ $json.event_type }}",
+              "type": "string"
+            },
+            {
+              "id": "5d46fadd-780d-4b04-81f5-f89021dee110",
+              "name": "audit_event_id",
+              "value": "={{ $json.audit_event_id || ($json.email_id + '-' + $json.validation_status + '-' + $now.toMillis()) }}",
+              "type": "string"
+            },
+            {
+              "id": "c9792f56-b3b8-4343-afeb-b3db5478a092",
+              "name": "audit_timestamp",
+              "value": "={{ $json.audit_timestamp || $now.toISO() }}",
+              "type": "string"
+            }
+          ]
+        },
+        "includeOtherFields": true,
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.5,
+      "position": [
+        2816,
+        416
+      ],
+      "id": "dca98741-f8aa-4869-9857-09da53022d8c",
+      "name": "Normalize for Persist"
+    },
+    {
+      "parameters": {
+        "operation": "get",
+        "messageId": "={{ $json.id }}",
+        "simple": false,
+        "options": {
+          "downloadAttachments": true
+        }
+      },
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.2,
+      "position": [
+        224,
+        384
+      ],
+      "id": "1b58685b-4c93-4627-9d52-31c8136628dc",
+      "name": "Get a Message",
+      "webhookId": "5728dd6b-2099-44fb-9391-71842d71051d"
+    },
+    {
+      "parameters": {
+        "operation": "markAsRead",
+        "messageId": "={{ $json.id }}"
+      },
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.2,
+      "position": [
+        448,
+        480
+      ],
+      "id": "48090884-1a67-4235-b9b8-10fec8253a23",
+      "name": "Mark Email Read",
+      "webhookId": "dd44de29-eeb4-47bc-870a-3a8d698e0380"
+    },
+    {
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "C0BP590HJAK",
+          "mode": "list",
+          "cachedResultName": "all-ap-invoice-desk"
+        },
+        "text": "=AP Exception Desk — manual review required (not an approval) \n\nInvoice: {{ $json.invoice_number }} \nVendor: {{ $json.vendor_name }} \nReasons: {{ $json.exception_reasons_text }} \nStatus: needs_manual_review Do not approve in Slack. Fix the PDF/extraction, then re-run.",
+        "otherOptions": {}
+      },
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.6,
+      "position": [
+        1920,
+        720
+      ],
+      "id": "39fbf6d6-b74c-4914-98f1-a1cf7f02723f",
+      "name": "Send Message",
+      "webhookId": "c277e6f2-50ce-4a5a-b7a9-7fc9da4af93f"
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": false,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 3
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.validation_status }}",
+                    "rightValue": "needs_approval",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "id": "9f7e7521-5e04-4beb-a964-569fcd81c73f"
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "slack_approval"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": false,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 3
+                },
+                "conditions": [
+                  {
+                    "id": "9fc8cc68-a61a-4119-af15-e2f4498ebeea",
+                    "leftValue": "={{ $json.validation_status }}",
+                    "rightValue": "needs_manual_review",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals",
+                      "name": "filter.operator.equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "manual_review"
+            }
+          ]
+        },
+        "options": {
+          "fallbackOutput": "extra",
+          "ignoreCase": true,
+          "renameFallbackOutput": "persist",
+          "allMatchingOutputs": false
+        }
+      },
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.4,
+      "position": [
+        1696,
+        560
+      ],
+      "id": "40bc2c04-d6ca-4d78-8f85-bb1ace2d3471",
+      "name": "Route by Status"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Gmail Trigger": {
+      "main": [
+        [
+          {
+            "node": "Get a Message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Intake Payload": {
+      "main": [
+        [
+          {
+            "node": "Extract from File",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract from File": {
+      "main": [
+        [
+          {
+            "node": "Extract Invoice JSON",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract Invoice JSON": {
+      "main": [
+        [
+          {
+            "node": "Parse Extraction",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Extraction": {
+      "main": [
+        [
+          {
+            "node": "Get Vendors",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Get Purchase Orders",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Get Invoices",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Validate Invoices",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate Invoices": {
+      "main": [
+        [
+          {
+            "node": "Route by Status",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Write Invoice Row": {
+      "main": [
+        [
+          {
+            "node": "Write Audit Log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Slack Approval": {
+      "main": [
+        [
+          {
+            "node": "Send message and wait for response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send message and wait for response": {
+      "main": [
+        [
+          {
+            "node": "Human Approved?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Set Decision Approved": {
+      "main": [
+        [
+          {
+            "node": "Normalize for Persist",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Human Approved?": {
+      "main": [
+        [
+          {
+            "node": "Set Decision Approved",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Set Decision Rejected",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Set Decision Rejected": {
+      "main": [
+        [
+          {
+            "node": "Normalize for Persist",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize for Persist": {
+      "main": [
+        [
+          {
+            "node": "Write Invoice Row",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get a Message": {
+      "main": [
+        [
+          {
+            "node": "Normalize Intake Payload",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Mark Email Read",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Message": {
+      "main": [
+        []
+      ]
+    },
+    "Route by Status": {
+      "main": [
+        [
+          {
+            "node": "Prepare Slack Approval",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Send Message",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Normalize for Persist",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Normalize for Persist",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "availableInMCP": false
+  },
+  "versionId": "a7f4234a-a35f-41a6-aea8-f02b211fc884",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "3fc68ea2128eb1dcb095ddb00dd4f5577781c73a67126d59e0a81f79b6e80bdb"
+  },
+  "nodeGroups": [],
+  "id": "rYCa1yqBvf07mtbE",
+  "tags": []
+}
