@@ -219,7 +219,6 @@ Run **scenario 1 before scenario 3**. Scenario 3 is the same invoice number as s
 
 ## Example execution
 
-**[Live Demo](https://iradini.app.n8n.cloud/workflow/rYCa1yqBvf07mtbE)**
 **Demo (scenario 2):** amount mismatch → Slack approve → Invoices + AuditLog.
 
 ![Scenario 2 demo: mismatch, Slack approval, persist](docs/n8n_AP-Invoice-Exception-Desk.gif)
